@@ -1,4 +1,4 @@
-import * as THREE from 'three';
+import { geometryFromIndexedMesh, weldExactPositions } from '@/utils/indexedGeometry';
 import type { CbxModelInput, CbxSupport, CbxBrace, CbxTwig, CbxJunctionBranch } from './CbxConverter';
 import { buildSupportGraph } from './converter/supportGraph';
 import { emitFromGraph } from './converter/graphEmit';
@@ -1104,7 +1104,7 @@ export class CbxParser {
     for (const h of headers) {
       // Geometry: one straight read of the authored span.
       const positions = readGeometryToPositions(view, h.geoStart, h.bytes, len, zOff);
-      const geometry = positionsToGeometry(positions);
+      const geometry = geometryFromIndexedMesh(weldExactPositions(positions));
 
       // Supports + braces: this instance's own block via the authored pointer.
       let supports: CbxSupport[] = [];
@@ -1177,14 +1177,4 @@ function decodeCString(bytes: Uint8Array, ptr: number, max: number): string {
   } catch {
     return '';
   }
-}
-
-/** Build a non-indexed BufferGeometry with computed normals from positions. */
-function positionsToGeometry(positions: Float32Array): THREE.BufferGeometry {
-  const geom = new THREE.BufferGeometry();
-  geom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-  geom.computeVertexNormals();
-  geom.computeBoundingBox();
-  geom.computeBoundingSphere();
-  return geom;
 }
