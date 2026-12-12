@@ -260,7 +260,7 @@ describe('CbxParser real-file regression (SPOTLIGHT.chitubox)', () => {
     assert.ok(Math.abs(r.zOffset - GROUND_TRUTH.zOffset) < 1e-3, `zOffset ${r.zOffset}`);
     const model = r.models[0];
     assert.equal(
-      (model.geometry?.getAttribute('position')?.count ?? 0) / 3,
+      (model.geometry?.getIndex()?.count ?? 0) / 3,
       GROUND_TRUTH.modelTriangles,
     );
 

@@ -1,4 +1,5 @@
-import * as THREE from 'three';
+import type { IndexedMeshArrays } from '@/utils/dfim';
+import { geometryFromIndexedMesh } from '@/utils/indexedGeometry';
 import type { CbxModelInput } from './CbxConverter';
 import { toGraphRecords } from './converter/ctpGraphAdapter';
 import { emitFromGraph } from './converter/graphEmit';
@@ -30,7 +31,7 @@ function inRange(off: number, size: number, len: number): boolean {
   return off >= 0 && size >= 0 && off + size <= len;
 }
 
-function readIndexedMesh(view: DataView, header: number, len: number): Float32Array | null {
+function readIndexedMesh(view: DataView, header: number, len: number): IndexedMeshArrays | null {
   if (!inRange(header, MESH_HEADER_STRIDE, len)) return null;
   const vertexOffset = u64(view, header + 8);
   const vertexCount = u64(view, header + 16);
@@ -47,39 +48,35 @@ function readIndexedMesh(view: DataView, header: number, len: number): Float32Ar
     return null;
   }
 
-  const triangles = indexCount / 3;
-  const out = new Float32Array(triangles * 9);
-  let w = 0;
-  for (let t = 0; t < triangles; t++) {
-    let ok = true;
-    const tri: number[] = [];
-    for (let c = 0; c < 3; c++) {
-      const index = u32(view, indexOffset + (t * 3 + c) * 4);
-      if (index >= vertexCount) { ok = false; break; }
-      const p = vertexOffset + index * 12;
-      const x = f32(view, p);
-      const y = f32(view, p + 4);
-      const z = f32(view, p + 8);
-      if (
-        !Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)
-        || Math.abs(x) >= COORD_LIMIT || Math.abs(y) >= COORD_LIMIT || Math.abs(z) >= COORD_LIMIT
-      ) { ok = false; break; }
-      tri.push(x, y, z);
-    }
-    if (!ok) continue;
-    out.set(tri, w);
-    w += 9;
+  const positions = new Float32Array(vertexCount * 3);
+  const usable = new Uint8Array(vertexCount);
+  for (let v = 0; v < vertexCount; v++) {
+    const p = vertexOffset + v * 12;
+    const x = f32(view, p);
+    const y = f32(view, p + 4);
+    const z = f32(view, p + 8);
+    positions[v * 3] = x;
+    positions[v * 3 + 1] = y;
+    positions[v * 3 + 2] = z;
+    usable[v] = Number(
+      Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z)
+      && Math.abs(x) < COORD_LIMIT && Math.abs(y) < COORD_LIMIT && Math.abs(z) < COORD_LIMIT,
+    );
   }
-  return w === out.length ? out : out.slice(0, w);
-}
 
-function positionsToGeometry(positions: Float32Array): THREE.BufferGeometry {
-  const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-  geometry.computeVertexNormals();
-  geometry.computeBoundingBox();
-  geometry.computeBoundingSphere();
-  return geometry;
+  const index = new Uint32Array(indexCount);
+  let w = 0;
+  for (let t = 0; t < indexCount; t += 3) {
+    const a = u32(view, indexOffset + t * 4);
+    const b = u32(view, indexOffset + t * 4 + 4);
+    const c = u32(view, indexOffset + t * 4 + 8);
+    if (a >= vertexCount || b >= vertexCount || c >= vertexCount) continue;
+    if (!usable[a] || !usable[b] || !usable[c]) continue;
+    index[w++] = a;
+    index[w++] = b;
+    index[w++] = c;
+  }
+  return { positions, index: w === index.length ? index : index.slice(0, w) };
 }
 
 export interface PoolRecord {
@@ -217,18 +214,27 @@ export class CtpParser {
         name = new TextDecoder('latin1').decode(text);
       }
 
-      const meshes: Float32Array[] = [];
+      const meshes: IndexedMeshArrays[] = [];
       for (let m = 0; m < meshCount; m++) {
         const mesh = readIndexedMesh(view, meshTable + m * MESH_HEADER_STRIDE, len);
-        if (mesh && mesh.length > 0) meshes.push(mesh);
+        if (mesh && mesh.index.length > 0) meshes.push(mesh);
       }
       if (meshes.length === 0) continue;
 
-      let total = 0;
-      for (const m of meshes) total += m.length;
-      const positions = new Float32Array(total);
-      let offset = 0;
-      for (const m of meshes) { positions.set(m, offset); offset += m.length; }
+      let positionTotal = 0;
+      let indexTotal = 0;
+      for (const m of meshes) { positionTotal += m.positions.length; indexTotal += m.index.length; }
+      const positions = new Float32Array(positionTotal);
+      const index = new Uint32Array(indexTotal);
+      let positionOffset = 0;
+      let indexOffset = 0;
+      for (const m of meshes) {
+        positions.set(m.positions, positionOffset);
+        const base = positionOffset / 3;
+        for (let k = 0; k < m.index.length; k++) index[indexOffset + k] = m.index[k] + base;
+        positionOffset += m.positions.length;
+        indexOffset += m.index.length;
+      }
 
       const pool = readObjectPool(view, len, supportTable, supportCount);
       const built = buildSupports(pool, i);
@@ -239,7 +245,7 @@ export class CtpParser {
       models.push({
         index: i,
         filename: name,
-        geometry: positionsToGeometry(positions),
+        geometry: geometryFromIndexedMesh({ positions, index }),
         supports: built.supports,
         braces: built.braces,
         twigs: built.twigs,
